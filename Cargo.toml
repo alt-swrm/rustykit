@@ -3,7 +3,7 @@ name = "rustykit"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Shared core of RustyCoin and RustyBucket: key hierarchy, encrypted vault, hybrid logical clock, and the sync building blocks (file encryption, key rotation, pairing, WebDAV and Google Drive stores)."
+description = "Shared core of RustyCoin and RustyBucket: key hierarchy, encrypted vault, hybrid logical clock, and the sync building blocks (file encryption, key rotation, pairing, WebDAV, RustyLocker and Google Drive stores)."
 publish = false
 
 [dependencies]

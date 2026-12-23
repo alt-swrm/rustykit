@@ -60,7 +60,7 @@ pub fn normalize_server_url(url: &str) -> Result<String, RemoteError> {
     }
 }
 
-fn map_error(e: ureq::Error) -> RemoteError {
+pub(crate) fn map_error(e: ureq::Error) -> RemoteError {
     let tls = |e: &rustls::Error| match e {
         rustls::Error::InvalidCertificate(
             rustls::CertificateError::Expired

@@ -11,6 +11,7 @@ Shared Rust core of RustyCoin and RustyBucket.
   - `pairing`: pairing codes.
   - `remote`: the store trait, plus an in-memory store for tests.
   - `webdav`: Nextcloud.
+  - `locker`: RustyLocker, the self-hosted store (github.com/alt-swrm/rustylocker), with a change feed that tells an open app when another device uploaded.
   - `gdrive`: Google Drive.
 
 The sync engine and merge rules stay in each app, because they know the app's tables.
@@ -38,6 +39,7 @@ The apps depend on this crate by path (`../../rustykit`), so check it out next t
 `cargo test`. The live store tests run only when these are set:
 
 - `RC_NEXTCLOUD_URL`, `RC_NEXTCLOUD_USER`, `RC_NEXTCLOUD_PASSWORD`: see `tool/nextcloud.sh` in RustyCoin.
+- `RL_TEST_URL`, `RL_TEST_USER`, `RL_TEST_PASSWORD`: see `tool/test_server.sh` in RustyLocker.
 - `RC_GDRIVE_TEST_REFRESH_TOKEN`.
 
 The `testing` feature exports the test helpers for the apps' tests.

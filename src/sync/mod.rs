@@ -3,6 +3,7 @@
 
 pub mod envelope;
 pub mod gdrive;
+pub mod locker;
 pub mod pairing;
 pub mod remote;
 pub mod rotation;

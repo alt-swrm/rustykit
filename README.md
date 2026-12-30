@@ -11,7 +11,7 @@ Shared Rust core of RustyCoin and RustyBucket.
   - `pairing`: pairing codes.
   - `remote`: the store trait, plus an in-memory store for tests.
   - `webdav`: Nextcloud.
-  - `locker`: RustyLocker, the self-hosted store (github.com/alt-swrm/rustylocker), with a change feed that tells an open app when another device uploaded.
+  - `locker`: RustyLocker, the self-hosted store (github.com/alt-swrm/rustylocker), with a change feed that tells an open app when another device uploaded, and an optional reader of text in pictures (the only thing it gets unencrypted).
   - `gdrive`: Google Drive.
 
 The sync engine and merge rules stay in each app, because they know the app's tables.

@@ -6,6 +6,10 @@
 //! Besides the file operations it has a change feed: [`Locker::changes`] waits until another
 //! device writes below one of the user's folders, so an open app can sync right away.
 //!
+//! It can also read the text in pictures, if its owner turned that on: [`Locker::submit`] hands
+//! a picture in and [`Locker::job`] fetches the text. Unlike everything else, a picture reaches
+//! the server unencrypted, so apps must say so before they offer it.
+//!
 //! TLS rules are the same as for WebDAV: rustls with the Mozilla roots, no way around a bad
 //! certificate, and plain `http://` only in debug builds.
 
@@ -112,6 +116,28 @@ pub struct Changes {
     pub folders: Vec<String>,
 }
 
+/// Answer of [`Locker::reader_info`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReaderInfo {
+    pub model: String,
+    /// The model can be used now.
+    pub ready: bool,
+    /// Unfinished jobs of all accounts.
+    pub waiting: u32,
+}
+
+/// A picture handed in with [`Locker::submit`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ReaderJob {
+    /// `position` pictures are read before this one.
+    Waiting { position: u32 },
+    Reading,
+    Done { text: String },
+    /// `error` is `unavailable` (no model, or not enough memory), `timeout` or `unreadable`.
+    Failed { error: String },
+}
+
 pub struct Locker {
     agent: Agent,
     /// `<server>/api/v1`, no trailing slash.
@@ -181,6 +207,54 @@ impl Locker {
         let mut resp = self.send(Method::GET, url, &[], Vec::new())?;
         match resp.status().as_u16() {
             200 => parse(resp.body_mut()),
+            code => Err(status_error(code)),
+        }
+    }
+
+    /// The server's reader of pictures, or `None` if it has none (off, or an older server).
+    pub fn reader_info(&self) -> Result<Option<ReaderInfo>, RemoteError> {
+        let mut resp = self.send(Method::GET, self.url("reader", ""), &[], Vec::new())?;
+        match resp.status().as_u16() {
+            200 => parse(resp.body_mut()).map(Some),
+            404 => Ok(None),
+            code => Err(status_error(code)),
+        }
+    }
+
+    /// Hands in a JPEG or PNG to be read, **unencrypted**, and returns the job's id. Refused with
+    /// `Server(413)` above 10 MB, `Server(422)` if it is no picture, and `Server(429)` while too
+    /// many are waiting.
+    pub fn submit(&self, picture: &[u8]) -> Result<String, RemoteError> {
+        #[derive(Deserialize)]
+        struct Submitted {
+            id: String,
+        }
+        let headers = [("Content-Type", "application/octet-stream")];
+        let mut resp = self.send(Method::POST, self.url("reader/jobs", ""), &headers, picture.to_vec())?;
+        match resp.status().as_u16() {
+            202 => Ok(parse::<Submitted>(resp.body_mut())?.id),
+            code => Err(status_error(code)),
+        }
+    }
+
+    /// The state of a job; waits up to `wait` (at most [`MAX_CHANGES_WAIT`]) for it to change.
+    /// [`RemoteError::NotFound`] means that the server forgot it, for example in a restart:
+    /// hand the picture in again.
+    pub fn job(&self, id: &str, wait: Duration) -> Result<ReaderJob, RemoteError> {
+        let wait = wait.min(MAX_CHANGES_WAIT).as_secs();
+        let url = format!("{}?wait={wait}", self.url("reader/jobs", id));
+        let mut resp = self.send(Method::GET, url, &[], Vec::new())?;
+        match resp.status().as_u16() {
+            200 => parse(resp.body_mut()),
+            code => Err(status_error(code)),
+        }
+    }
+
+    /// Forgets a job, and stops it if it is being read. A missing one is fine.
+    pub fn delete_job(&self, id: &str) -> Result<(), RemoteError> {
+        let resp = self.send(Method::DELETE, self.url("reader/jobs", id), &[], Vec::new())?;
+        match resp.status().as_u16() {
+            204 | 404 => Ok(()),
             code => Err(status_error(code)),
         }
     }
@@ -325,6 +399,45 @@ pub mod tests {
         let own = a.changes(Some(start.cursor), Duration::ZERO).unwrap();
         assert!(!own.folders.contains(&folder), "{own:?} {folder}");
         a.delete(&folder).unwrap();
+    }
+
+    #[test]
+    fn locker_reads_pictures() {
+        let Some((store, _)) = locker() else { return };
+        // The test server's stand-in for the model answers with what follows the marker.
+        let picture = |text: &str| [b"\xff\xd8\xffRL-TEST:", text.as_bytes()].concat();
+        let info = store.reader_info().unwrap().expect("a server from a current test_server.sh");
+        assert!(info.ready && !info.model.is_empty(), "{info:?}");
+
+        let id = store.submit(&picture("Masło 8,49")).unwrap();
+        let mut seen = store.job(&id, Duration::ZERO).unwrap();
+        while !matches!(seen, ReaderJob::Done { .. }) {
+            assert!(matches!(seen, ReaderJob::Waiting { .. } | ReaderJob::Reading), "{seen:?}");
+            seen = store.job(&id, Duration::from_secs(20)).unwrap();
+        }
+        assert_eq!(seen, ReaderJob::Done { text: "Masło 8,49".into() });
+        store.delete_job(&id).unwrap();
+        store.delete_job(&id).unwrap();
+        assert_eq!(store.job(&id, Duration::ZERO), Err(RemoteError::NotFound));
+
+        // One that takes long is given up.
+        let slow = store.submit(&picture("!slow")).unwrap();
+        let next = store.submit(&picture("next")).unwrap();
+        assert!(!matches!(store.job(&next, Duration::ZERO).unwrap(), ReaderJob::Done { .. }));
+        store.delete_job(&slow).unwrap();
+        while !matches!(store.job(&next, Duration::from_secs(20)).unwrap(), ReaderJob::Done { .. }) {}
+        store.delete_job(&next).unwrap();
+
+        assert_eq!(store.submit(b"%PDF"), Err(RemoteError::Server(422)));
+        assert_eq!(store.submit(&vec![0xff; (10 << 20) + 1]), Err(RemoteError::Server(413)));
+    }
+
+    #[test]
+    fn reader_jobs_are_understood() {
+        let job = |json: &str| serde_json::from_str::<ReaderJob>(json).unwrap();
+        assert_eq!(job(r#"{"state":"waiting","position":2}"#), ReaderJob::Waiting { position: 2 });
+        assert_eq!(job(r#"{"state":"reading"}"#), ReaderJob::Reading);
+        assert_eq!(job(r#"{"state":"failed","error":"timeout"}"#), ReaderJob::Failed { error: "timeout".into() });
     }
 
     #[test]
